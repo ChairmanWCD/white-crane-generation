@@ -1,0 +1,14 @@
+# PyTorch (macOS / Apple Silicon build from PyPI; provides MPS acceleration)
+torch>=2.2
+# diffusers from source (main branch, for Z-Image support)
+git+https://github.com/huggingface/diffusers
+transformers>=5.0
+accelerate>=1.0
+safetensors>=0.4
+huggingface_hub>=0.30
+pillow>=10.0
+fastapi>=0.100
+uvicorn[standard]>=0.30
+pydantic>=2.0
+numpy>=1.24
+psutil>=5.9
