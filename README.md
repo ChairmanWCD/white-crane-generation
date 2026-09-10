@@ -1,4 +1,4 @@
-# White Crane Studio (macOS / Apple Silicon)
+# White Crane Generation (macOS / Apple Silicon)
 
 A FAL.ai-style async inference server with two engines:
 
@@ -66,8 +66,8 @@ models/
 ### 1. Clone or copy this repo
 
 ```bash
-git clone https://github.com/ChairmanWCD/White_Crane_Studio.git
-cd White_Crane_Studio
+git clone https://github.com/ChairmanWCD/white-crane-generation.git
+cd white-crane-generation
 ```
 
 ### 2. Set up a Python environment

@@ -152,7 +152,7 @@ async def lifespan(app: FastAPI):
     global job_queue, studio, startup_complete, startup_error
     job_queue = asyncio.Queue(maxsize=config.MAX_QUEUE_SIZE)
 
-    logger.info("Starting White Crane Studio server (load_mode=%s, klein=%s)", config.LOAD_MODE, config.KLEIN_MODEL_ID)
+    logger.info("Starting White Crane Generation server (load_mode=%s, klein=%s)", config.LOAD_MODE, config.KLEIN_MODEL_ID)
 
     loop = asyncio.get_event_loop()
     try:
@@ -185,7 +185,7 @@ def _validate_input(inp: Input):
 
 
 app = FastAPI(
-    title="White Crane Studio Inference Server",
+    title="White Crane Generation Inference Server",
     description="FAL.ai-style async queue API — Z-Image Turbo (text-to-image) + FLUX.2 Klein 9B (image-to-image), Comfy-style swap on MPS",
     version="1.2.0",
     lifespan=lifespan,
