@@ -250,6 +250,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.vllm.qwen35.plist
 
 ---
 
+## Sample Images
+
+Four outputs from the default MOSS-Image-SFT + 4-step LoRA backend (1024² and
+1920×1088). Full-size files: `docs/samples/`.
+
+| | |
+|---|---|
+| ![Sonic CD jewel case](docs/samples/sonic-cd-case.png) | ![Dark analytics dashboard](docs/samples/analytics-dashboard.png) |
+| **Sonic the Hedgehog CD case** — 1024×1024 product photography with legible title text. | **Analytics dashboard** — 1920×1088 isometric dark-mode UI render on stacked stone blocks. |
+| ![Architect, black and white vector](docs/samples/architect-vector.png) | ![Birthday celebration in a classroom](docs/samples/birthday-classroom.png) |
+| **Architect** — 1024×1024 flat black-and-white vector illustration. | **Birthday classroom** — 1024×1024 warm photorealistic scene of a teacher and children with a cake. |
+
+---
+
 ## Repo Layout
 
 ```
@@ -270,6 +284,7 @@ White_Crane_Generation/
 ├── .venv-moss/          # MOSS + MLX-LM runtime (gitignored)
 ├── .venv/               # HTTP server + Z-Image runtime (gitignored)
 ├── legacy/              # Backups of the pre-H3 server files
+├── docs/samples/        # Sample outputs from the MOSS backend
 ├── docs/workflows/      # Reference ComfyUI workflow + notes
 └── static/index.html    # Web UI
 ```
