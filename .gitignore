@@ -14,6 +14,10 @@ output/
 hf-cache/
 .cache/
 models/
+models-moss/
+.venv*/
+*.safetensors
+*.part
 *.png
 !static/**/*.png
 

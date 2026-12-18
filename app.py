@@ -6,7 +6,7 @@ import logging
 from enum import Enum
 from typing import Optional, List, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import config
 
@@ -20,6 +20,8 @@ class ImageSizePreset(str, Enum):
     portrait_16_9 = "portrait_16_9"
     landscape_4_3 = "landscape_4_3"
     landscape_16_9 = "landscape_16_9"
+    landscape_1080p = "landscape_1080p"
+    portrait_1080p = "portrait_1080p"
 
 
 IMAGE_SIZE_PRESETS = {
@@ -29,23 +31,54 @@ IMAGE_SIZE_PRESETS = {
     ImageSizePreset.portrait_16_9: (768, 1344),
     ImageSizePreset.landscape_4_3: (1152, 896),
     ImageSizePreset.landscape_16_9: (1344, 768),
+    # Sizes use multiples of 32; 1088 is the nearest valid height to 1080.
+    ImageSizePreset.landscape_1080p: (1920, 1088),
+    ImageSizePreset.portrait_1080p: (1088, 1920),
 }
 
 
+def resolve_image_size(image_size) -> tuple:
+    """Return (width, height) for a preset or CustomImageSize."""
+    if isinstance(image_size, CustomImageSize):
+        return image_size.width, image_size.height
+    return IMAGE_SIZE_PRESETS[image_size]
+
+
 class CustomImageSize(BaseModel):
-    width: int = Field(ge=512, le=2048)
-    height: int = Field(ge=512, le=2048)
+    width: int = Field(ge=256, le=config.IMAGE_MAX_DIM)
+    height: int = Field(ge=256, le=config.IMAGE_MAX_DIM)
+
+    @field_validator("width", "height")
+    @classmethod
+    def _multiple_of_32(cls, v: int) -> int:
+        if v % 32 != 0:
+            raise ValueError("width and height must be multiples of 32")
+        return v
+
+    @field_validator("height")
+    @classmethod
+    def _area_cap(cls, v: int, info) -> int:
+        width = info.data.get("width")
+        if width is not None and width * v > config.IMAGE_MAX_PIXELS:
+            raise ValueError(
+                f"image area exceeds {config.IMAGE_MAX_PIXELS} pixels (1080p max)"
+            )
+        return v
 
 
 class Input(BaseModel):
     prompt: str = Field(description="Text prompt for image generation")
-    image: Optional[str] = Field(
-        default=None,
-        description="Reference image as base64 data URI; when set uses FLUX.2 Klein image-to-image",
+    model: str = Field(
+        default="moss",
+        pattern="^(moss|zimage|ideogram)$",
+        description=(
+            "Backend: moss (default T2I), zimage (T2I fallback), "
+            "or ideogram (reference-image editing, requires references)"
+        ),
     )
     image_size: Union[ImageSizePreset, CustomImageSize] = Field(
         default=ImageSizePreset.square_hd,
-        description="Image size preset or custom {width, height} (ignored for Klein; output matches reference)",
+        description="Image size preset or custom {width, height}",
     )
     num_inference_steps: Optional[int] = Field(default=None, ge=1, le=10)
     guidance_scale: float = Field(default=0.0, ge=0.0, le=20.0)
@@ -53,6 +86,14 @@ class Input(BaseModel):
         default="", description="Negative prompt (ignored when guidance_scale=0)"
     )
     seed: Optional[int] = None
+    references: List[str] = Field(
+        default_factory=list,
+        max_length=16,
+        description=(
+            "Ordered reference images for Ideogram i2i editing: data URIs or "
+            "http(s) URLs (max 3). Refer to them as <Picture 1>, <Picture 2>, ..."
+        ),
+    )
     num_images: int = Field(default=1, ge=1, le=4)
     output_format: str = Field(default="png", pattern="^(png|jpeg)$")
     sync_mode: bool = Field(
@@ -62,6 +103,18 @@ class Input(BaseModel):
         default=True,
         description="Z-Image has no built-in safety checker; kept for API compatibility",
     )
+
+    @field_validator("references")
+    @classmethod
+    def _validate_references(cls, values: List[str]) -> List[str]:
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("references must be non-empty strings")
+            if not value.startswith(("data:", "http://", "https://")):
+                raise ValueError(
+                    "each reference must be a data URI or an http(s) URL"
+                )
+        return values
 
 
 class OutputImage(BaseModel):
@@ -77,20 +130,12 @@ class Output(BaseModel):
     seed: int
     prompt: str
     timings: dict
-    model: str = Field(default="z_image_turbo", description="Model that generated the image")
+    model: str = Field(
+        default="moss_sft_4step", description="Model that generated the image"
+    )
 
 
-def _decode_data_uri(uri: str):
-    from PIL import Image as PILImage
-    from io import BytesIO
-
-    prefix, _, payload = uri.partition(",")
-    if not prefix.startswith("data:image/") or ";base64" not in prefix:
-        raise ValueError("image must be a base64 data URI, e.g. data:image/png;base64,...")
-    return PILImage.open(BytesIO(base64.b64decode(payload))).convert("RGB")
-
-
-def build_output(images, seed, gen_time, input, steps, model="z_image_turbo"):
+def build_output(images, seed, gen_time, input, steps, model="moss_sft_4step"):
     output_images = []
     for i, img in enumerate(images):
         filename = f"{uuid.uuid4().hex}_batch_{i}.{input.output_format}"
@@ -131,11 +176,6 @@ def build_output(images, seed, gen_time, input, steps, model="z_image_turbo"):
         },
         model=model,
     )
-
-
-def _snap_size(value: int) -> int:
-    snapped = round(value / config.KLEIN_SIZE_SNAP) * config.KLEIN_SIZE_SNAP
-    return max(config.KLEIN_MIN_SIZE, min(config.KLEIN_MAX_SIZE, snapped))
 
 
 class ZImageApp:
@@ -295,208 +335,16 @@ class ZImageApp:
         return self.generate(input)
 
 
-class Flux2KleinApp:
-    """FLUX.2 Klein 4B image-to-image (reference edit). Distilled: guidance 1.0, size from reference."""
-
-    machine_type = "Apple-Silicon-MPS"
-
-    def __init__(self):
-        self.pipe = None
-        self.warm = False
-
-    def setup(self):
-        import torch  # noqa: F401
-        from huggingface_hub import snapshot_download
-
-        logger.info("Ensuring FLUX.2 Klein 9B model files (gated repo, ~40 GB)...")
-        t0 = time.time()
-        token = os.environ.get("HUGGING_FACE_HUB_TOKEN") or os.environ.get("HF_TOKEN")
-        if not token:
-            logger.warning("HF_TOKEN not set — Klein 9B download will fail if gated. Set HF_TOKEN in .env and restart.")
-        # snapshot_download caches to HF_HOME / hf-cache; resumable
-        snapshot_download(config.KLEIN_MODEL_ID, token=token, max_workers=4)
-        logger.info("Model files ready in %.0fs", time.time() - t0)
-
-        logger.info("Loading Flux2KleinPipeline %s ...", config.KLEIN_MODEL_ID)
-        t0 = time.time()
-        from diffusers import Flux2KleinPipeline
-
-        self.pipe = Flux2KleinPipeline.from_pretrained(
-            config.KLEIN_MODEL_ID,
-            torch_dtype=config.DTYPE,
-            local_files_only=True,
-        ).to("cpu")
-        logger.info("Flux2KleinPipeline loaded (cpu, will swap to %s on demand) in %.1fs", config.DEVICE, time.time() - t0)
-        # warmup is done by ZStudio with proper swap (to avoid dual-resident OOM)
-        self.warm = False
-
-    def generate(self, input: Input) -> Output:
-        import torch
-
-        if not input.image:
-            raise ValueError("Klein requires a reference image")
-
-        image = _decode_data_uri(input.image)
-        width = _snap_size(image.width)
-        height = _snap_size(image.height)
-        steps = min(input.num_inference_steps or config.KLEIN_DEFAULT_STEPS, config.KLEIN_MAX_STEPS)
-        seed = input.seed if input.seed is not None else int(torch.seed())
-        generator = torch.Generator(config.DEVICE).manual_seed(seed)
-
-        logger.info(
-            "Klein i2i: prompt=%r size=%dx%d steps=%d seed=%d",
-            input.prompt[:80],
-            width,
-            height,
-            steps,
-            seed,
-        )
-        t0 = time.time()
-
-        images = self.pipe(
-            image=image,
-            prompt=input.prompt,
-            num_inference_steps=steps,
-            guidance_scale=1.0,
-            height=height,
-            width=width,
-            num_images_per_prompt=input.num_images,
-            generator=generator,
-        ).images
-
-        gen_time = time.time() - t0
-        logger.info("Klein generation complete in %.1fs", gen_time)
-
-        os.makedirs(config.OUTPUT_DIR, exist_ok=True)
-        return build_output(images, seed, gen_time, input, steps, model="flux2_klein_9b")
-
-    def generate_sync(self, input: Input) -> Output:
-        return self.generate(input)
-
-
 class ZStudio:
-    """Facade like ComfyUI: one pipeline resident at a time, swap on demand."""
+    """Z-Image Turbo text-to-image only (single resident pipeline)."""
 
     def __init__(self):
         self.zimage = ZImageApp()
-        self.klein = Flux2KleinApp()
-        self.loaded: Optional[str] = None  # "zimage" | "klein"
 
     def setup(self):
-        import torch
-
-        # Z-Image always
         self.zimage.setup()
-        self.loaded = "zimage"
-        # Klein optional (gated) — eager warm with correct swap for speed
-        try:
-            self.klein.setup()
-            # keep only one resident: offload Z-Image, warm Klein, then swap back
-            logger.info("Warming Klein 9B with swap (eager, for speed)...")
-            t0 = time.time()
-            # offload Z-Image
-            try:
-                self.zimage.pipe.to("cpu")
-                if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-                    torch.mps.empty_cache()
-            except Exception as e:
-                logger.warning("Offload Z-Image before Klein warmup failed: %s", e)
-            # warm Klein on mps
-            try:
-                self.klein.pipe.to(config.DEVICE)
-                from PIL import Image as PILImage
-
-                probe = PILImage.new("RGB", (512, 512), (128, 64, 32))
-                self.klein.pipe(
-                    image=probe,
-                    prompt="a neutral test image",
-                    num_inference_steps=2,
-                    guidance_scale=1.0,
-                    height=512,
-                    width=512,
-                    num_images_per_prompt=1,
-                )
-                self.klein.warm = True
-                logger.info("Klein warmup complete in %.1fs", time.time() - t0)
-            finally:
-                self.klein.pipe.to("cpu")
-                if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-                    torch.mps.empty_cache()
-            # reload Z-Image as initial resident
-            self.zimage.pipe.to(config.DEVICE)
-            self.loaded = "zimage"
-            logger.info("Eager swap warmup done (Z-Image resident)")
-        except Exception as e:
-            self.klein.pipe = None
-            logger.warning("FLUX.2 Klein 9B not available (z-image still ready): %s", e, exc_info=True)
-            # ensure Z-Image is back on device after failed Klein warmup
-            try:
-                if self.zimage.pipe is not None:
-                    self.zimage.pipe.to(config.DEVICE)
-                    self.loaded = "zimage"
-            except Exception:
-                pass
-
-    @property
-    def klein_available(self) -> bool:
-        return self.klein.pipe is not None
-
-    def _ensure(self, target: str):
-        import torch
-
-        if self.loaded == target:
-            # ensure target is on device (in case it was offloaded)
-            app = self.zimage if target == "zimage" else self.klein
-            # quick check: if pipe device is cpu, move it
-            try:
-                # Flux pipeline has .device property via execution device
-                if target == "zimage" and getattr(app.pipe, "device", None) is not None:
-                    if str(app.pipe.device) == "cpu":
-                        logger.info("Swapping %s to %s ...", target, config.DEVICE)
-                        app.pipe.to(config.DEVICE)
-                        self.loaded = target
-                        return
-                if target == "klein" and getattr(app.pipe, "device", None) is not None:
-                    if str(app.pipe.device) == "cpu":
-                        pass  # fall through to swap
-            except Exception:
-                pass
-            return
-
-        logger.info("Swapping pipelines: %s -> %s", self.loaded, target)
-        t0 = time.time()
-        # offload current
-        try:
-            if self.loaded == "zimage" and self.zimage.pipe is not None:
-                self.zimage.pipe.to("cpu")
-            elif self.loaded == "klein" and self.klein.pipe is not None:
-                self.klein.pipe.to("cpu")
-            if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-                torch.mps.empty_cache()
-        except Exception as e:
-            logger.warning("Offload failed: %s", e)
-
-        # load target
-        try:
-            if target == "zimage":
-                self.zimage.pipe.to(config.DEVICE)
-            else:
-                self.klein.pipe.to(config.DEVICE)
-        except Exception as e:
-            logger.error("Failed to load %s to %s: %s", target, config.DEVICE, e)
-            raise
-        logger.info("Swap complete in %.1fs", time.time() - t0)
-        self.loaded = target
 
     def generate(self, input: Input) -> Output:
-        if input.image:
-            if not self.klein_available:
-                raise RuntimeError(
-                    "FLUX.2 Klein 9B not loaded — ensure HF_TOKEN is set, you accepted the license at https://huggingface.co/black-forest-labs/FLUX.2-klein-9B, and restart the server"
-                )
-            self._ensure("klein")
-            return self.klein.generate(input)
-        self._ensure("zimage")
         return self.zimage.generate(input)
 
     def generate_sync(self, input: Input) -> Output:

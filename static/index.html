@@ -124,34 +124,6 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px 
   <div class="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-6">
 
     <aside class="space-y-5">
-      <div class="grid grid-cols-2 gap-1 p-1 bg-surface2 rounded-xl">
-        <button id="mode-t2i" class="mode-btn py-2.5 px-2 rounded-lg text-xs font-medium transition-colors bg-primary text-[#ECEAE4]">
-          <div class="font-semibold">Text to Image</div><div class="text-[10px] opacity-70">Z-Image Turbo</div>
-        </button>
-        <button id="mode-i2i" class="mode-btn py-2.5 px-2 rounded-lg text-xs font-medium transition-colors text-muted hover:text-foreground">
-          <div class="font-semibold">Image to Image</div><div class="text-[10px] opacity-70">FLUX.2 Klein 9B</div>
-        </button>
-      </div>
-
-      <div id="refimage-card" class="hidden bg-surface rounded-xl border border-border p-5 space-y-4">
-        <div class="flex items-center gap-2 -mt-1 mb-1">
-          <span class="text-xs px-2 py-0.5 rounded-full bg-primary text-[#ECEAE4] font-medium">FLUX.2 Klein 9B</span>
-          <span class="text-[10px] text-muted">Image-to-image · 4 steps · 32px snap</span>
-          <a href="https://huggingface.co/black-forest-labs/FLUX.2-klein-9B" target="_blank" class="text-[10px] text-muted underline hover:text-foreground ml-auto">HF page</a>
-        </div>
-        <div>
-          <label class="block text-sm font-medium mb-2.5">Reference Image</label>
-          <label id="dropzone" for="ref-file" class="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border bg-surface2 px-4 py-7 cursor-pointer hover:border-primary transition-colors text-center">
-            <svg id="dz-icon" class="w-8 h-8 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <span id="dz-text" class="text-xs text-muted">Click to upload an image (PNG or JPEG)</span>
-          </label>
-          <input type="file" id="ref-file" accept="image/png,image/jpeg" class="hidden">
-          <img id="ref-preview" class="hidden mt-3 max-h-48 w-auto mx-auto rounded-lg border border-border" alt="Reference preview">
-          <button id="ref-clear" class="hidden mt-2 text-xs text-muted underline">Remove image</button>
-        </div>
-        <p class="text-xs text-muted">Output matches the reference image's dimensions (snapped to 32px). Klein is distilled: 4 steps, fixed guidance.</p>
-      </div>
-
       <div class="bg-surface rounded-xl border border-border p-5 space-y-4">
         <div>
           <label for="prompt" class="block text-sm font-medium mb-2">Prompt</label>
@@ -195,35 +167,51 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px 
       </div>
 
       <div class="bg-surface rounded-xl border border-border p-5 space-y-4">
+        <div>
+          <label for="model-select" class="block text-sm font-medium mb-2">Model</label>
+          <select id="model-select" class="w-full rounded-lg bg-surface2 border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors">
+            <option value="moss" selected>MOSS SFT 4-step (fast, default)</option>
+            <option value="zimage">Z-Image Turbo (clean)</option>
+            <option value="ideogram">Ideogram 4.6 (edit, 4-step)</option>
+          </select>
+          <p class="text-muted text-[10px] mt-1.5 leading-relaxed">Short prompts are expanded automatically. Detailed prompts are used as written.</p>
+        </div>
+        <div id="upload-block" class="hidden">
+          <label for="reference-images" class="block text-sm font-medium mb-2">Reference Image(s) <span class="text-muted font-normal">(required for Ideogram edit, max 3)</span></label>
+          <div class="flex items-center gap-2">
+            <label for="reference-images" class="px-3 py-2 rounded-lg bg-surface2 border border-border hover:border-primary text-sm font-medium transition-colors cursor-pointer focus-ring">Attach image</label>
+            <input type="file" id="reference-images" accept="image/png,image/jpeg,image/webp" multiple class="hidden" />
+            <button type="button" id="clear-reference-images" class="hidden px-3 py-2 rounded-lg bg-surface2 border border-border hover:border-primary text-sm transition-colors">Clear</button>
+          </div>
+          <div id="reference-preview" class="hidden mt-3">
+            <div id="reference-thumbs" class="flex flex-wrap gap-2"></div>
+          </div>
+          <p class="text-xs text-muted mt-2 leading-relaxed">Refer to attached images in your prompt as <span class="font-mono">&lt;Picture 1&gt;</span>, <span class="font-mono">&lt;Picture 2&gt;</span>, and so on.</p>
+        </div>
         <div id="size-block">
-          <label class="block text-sm font-medium mb-2.5">Image Size</label>
-          <div id="size-presets" class="grid grid-cols-2 gap-2">
-            <button class="preset-btn active text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="square_hd">
-              <div class="font-medium">Square HD</div><div class="text-muted text-[10px]">1024 x 1024</div>
+          <label class="block text-sm font-medium mb-2.5">Output Size</label>
+          <div id="size-presets" class="grid grid-cols-3 gap-2">
+            <button class="preset-btn active text-xs px-2 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="square_hd">
+              <div class="font-medium">Square</div><div class="text-muted text-[10px]">1024 × 1024</div>
             </button>
-            <button class="preset-btn text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="square">
-              <div class="font-medium">Square</div><div class="text-muted text-[10px]">1024 x 1024</div>
+            <button class="preset-btn text-xs px-2 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="portrait_1080p">
+              <div class="font-medium">Portrait</div><div class="text-muted text-[10px]">1088 × 1920</div>
             </button>
-            <button class="preset-btn text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="portrait_4_3">
-              <div class="font-medium">Portrait 4:3</div><div class="text-muted text-[10px]">896 x 1152</div>
-            </button>
-            <button class="preset-btn text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="portrait_16_9">
-              <div class="font-medium">Portrait 16:9</div><div class="text-muted text-[10px]">768 x 1344</div>
-            </button>
-            <button class="preset-btn text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="landscape_4_3">
-              <div class="font-medium">Landscape 4:3</div><div class="text-muted text-[10px]">1152 x 896</div>
-            </button>
-            <button class="preset-btn text-xs px-3 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="landscape_16_9">
-              <div class="font-medium">Landscape 16:9</div><div class="text-muted text-[10px]">1344 x 768</div>
+            <button class="preset-btn text-xs px-2 py-2.5 rounded-lg border border-border bg-surface2 hover:border-primary transition-colors text-left" data-size="landscape_1080p">
+              <div class="font-medium">Landscape</div><div class="text-muted text-[10px]">1920 × 1088</div>
             </button>
           </div>
+          <p class="text-muted text-[10px] mt-2 leading-relaxed">
+            Square is 1024²; portrait and landscape are native 1080p (no crop).
+            Custom sizes remain available via the API: multiples of 32, 256–1920 px, max 1920 × 1088.
+          </p>
         </div>
         <div>
           <div class="flex items-center justify-between mb-2">
-            <label for="steps" class="text-sm font-medium">Inference Steps</label>
-            <span id="steps-value" class="text-sm text-muted font-mono">9</span>
+            <label for="steps" class="text-sm font-medium">Inference Steps (MOSS fixed at 4; Z-Image uses this)</label>
+            <span id="steps-value" class="text-sm text-muted font-mono">6</span>
           </div>
-          <input type="range" id="steps" min="1" max="10" step="1" value="9" class="w-full">
+          <input type="range" id="steps" min="1" max="10" step="1" value="6" class="w-full">
         </div>
         <div class="flex gap-3">
           <div class="flex-1">
@@ -254,7 +242,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px 
           <svg class="w-10 h-10 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.5-3.5a2 2 0 0 0-2.8 0L6 21"/></svg>
         </div>
         <h2 class="font-heading text-lg font-semibold mb-1">Ready to Create</h2>
-        <p class="text-muted text-sm max-w-xs">Text to image with Z-Image Turbo, or edit an image in Image to Image.</p>
+        <p class="text-muted text-sm max-w-xs">Describe a new image, or attach one and describe an edit with Ideogram.</p>
       </div>
       <div id="loading-state" class="hidden flex-1 flex flex-col items-center justify-center p-8">
         <div class="w-full max-w-md aspect-square rounded-xl skeleton mb-4"></div>
@@ -295,14 +283,10 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px 
 
 <script>
 const App = {
-  state: { currentRequestId: null, pollTimer: null, elapsedTimer: null, elapsed: 0, isGenerating: false, mode: 't2i', refImage: null },
+  state: { currentRequestId: null, pollTimer: null, elapsedTimer: null, elapsed: 0, isGenerating: false, referenceDataUris: [], referenceLoadPromise: Promise.resolve() },
 
   init() {
     this.loadTheme();
-    document.getElementById('mode-t2i').addEventListener('click', () => this.setMode('t2i'));
-    document.getElementById('mode-i2i').addEventListener('click', () => this.setMode('i2i'));
-    document.getElementById('ref-file').addEventListener('change', e => this.onRefFile(e.target.files[0]));
-    document.getElementById('ref-clear').addEventListener('click', () => this.clearRefImage());
     document.getElementById('theme-toggle').addEventListener('click', () => this.toggleTheme());
     document.getElementById('generate-btn').addEventListener('click', () => this.generate());
     document.getElementById('cancel-btn').addEventListener('click', () => this.cancel());
@@ -339,52 +323,17 @@ const App = {
     document.getElementById('prompt').addEventListener('keydown', e => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') this.generate();
     });
+    document.getElementById('model-select').addEventListener('change', e => {
+      document.getElementById('upload-block').classList.toggle('hidden', e.target.value !== 'ideogram');
+    });
+    document.getElementById('reference-images').addEventListener('change', e => {
+      this.handleReferenceFiles(e.target.files);
+    });
+    document.getElementById('clear-reference-images').addEventListener('click', () => this.clearReferenceImages());
+    this.renderReferencePreviews();
     this.checkHealth();
     this.loadHistory();
     setInterval(() => this.checkHealth(), 30000);
-  },
-
-  setMode(mode) {
-    this.state.mode = mode;
-    const t2i = mode === 't2i';
-    const btn = id => document.getElementById(id);
-    btn('mode-t2i').className = `mode-btn py-2.5 px-2 rounded-lg text-xs font-medium transition-colors ${t2i ? 'bg-primary text-[#ECEAE4]' : 'text-muted hover:text-foreground'}`;
-    btn('mode-i2i').className = `mode-btn py-2.5 px-2 rounded-lg text-xs font-medium transition-colors ${!t2i ? 'bg-primary text-[#ECEAE4]' : 'text-muted hover:text-foreground'}`;
-    btn('refimage-card').classList.toggle('hidden', t2i);
-    btn('size-block').classList.toggle('hidden', !t2i);
-    btn('adv-guidance').classList.toggle('hidden', !t2i);
-    const steps = btn('steps');
-    steps.max = t2i ? 10 : 4;
-    steps.value = t2i ? 9 : 4;
-    btn('steps-value').textContent = steps.value;
-    if (!t2i && steps.value > 4) steps.value = 4;
-    if (!t2i) {
-      document.getElementById('prompt').placeholder = 'Turn this into an oil painting, keep the composition...';
-    } else {
-      document.getElementById('prompt').placeholder = 'A serene mountain lake at dawn, watercolor painting...';
-    }
-  },
-
-  onRefFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      this.state.refImage = reader.result;
-      const img = document.getElementById('ref-preview');
-      img.src = reader.result;
-      img.classList.remove('hidden');
-      document.getElementById('dz-text').textContent = 'Change image';
-      document.getElementById('ref-clear').classList.remove('hidden');
-    };
-    reader.readAsDataURL(file);
-  },
-
-  clearRefImage() {
-    this.state.refImage = null;
-    document.getElementById('ref-file').value = '';
-    document.getElementById('ref-preview').classList.add('hidden');
-    document.getElementById('dz-text').textContent = 'Click to upload an image (PNG or JPEG)';
-    document.getElementById('ref-clear').classList.add('hidden');
   },
 
   async checkHealth() {
@@ -394,17 +343,10 @@ const App = {
       const dot = document.getElementById('status-dot');
       const text = document.getElementById('status-text');
       if (data.status === 'ok') {
-        if (data.models && !data.models.flux2_klein) {
-          dot.className = 'w-2 h-2 rounded-full bg-amber-400 pulse-dot';
-          text.textContent = 'Ready · Klein not loaded';
-          text.className = 'text-amber-500';
-          text.title = 'FLUX.2 Klein 9B not loaded';
-        } else {
-          dot.className = 'w-2 h-2 rounded-full bg-green-400';
-          text.textContent = 'Ready';
-          text.className = 'text-green-500';
-          text.title = data.models ? 'FLUX.2 Klein 9B ready' : '';
-        }
+        dot.className = 'w-2 h-2 rounded-full bg-green-400';
+        text.textContent = 'Ready';
+        text.className = 'text-green-500';
+        text.title = 'MOSS ready';
       } else if (data.status === 'starting') {
         dot.className = 'w-2 h-2 rounded-full bg-amber-400 pulse-dot';
         text.textContent = 'Loading model...';
@@ -426,36 +368,112 @@ const App = {
   buildInput() {
     const input = {
       prompt: document.getElementById('prompt').value.trim(),
+      model: document.getElementById('model-select').value,
       num_inference_steps: parseInt(document.getElementById('steps').value),
       num_images: parseInt(document.getElementById('num-images').value),
       output_format: document.getElementById('format').value,
     };
-    if (this.state.mode === 't2i') {
-      const sizeBtn = document.querySelector('.preset-btn.active');
-      input.image_size = sizeBtn ? sizeBtn.dataset.size : 'square_hd';
-      input.guidance_scale = parseFloat(document.getElementById('guidance').value);
-      const neg = document.getElementById('negative-prompt').value.trim();
-      if (neg) input.negative_prompt = neg;
-    } else {
-      input.image = this.state.refImage;
-      // Klein 9B is distilled: fixed guidance 1.0, no strength param
-      const neg = document.getElementById('negative-prompt').value.trim();
-      if (neg) input.negative_prompt = neg;
-    }
+    const sizeBtn = document.querySelector('.preset-btn.active');
+    input.image_size = sizeBtn ? sizeBtn.dataset.size : 'square_hd';
+    input.guidance_scale = parseFloat(document.getElementById('guidance').value);
+    const neg = document.getElementById('negative-prompt').value.trim();
+    if (neg) input.negative_prompt = neg;
     const seed = document.getElementById('seed').value.trim();
     if (seed) input.seed = parseInt(seed);
+    if (this.state.referenceDataUris && this.state.referenceDataUris.length) {
+      input.references = [...this.state.referenceDataUris];
+    }
     return input;
   },
 
+
+  async handleReferenceFiles(fileList) {
+    const files = [...(fileList || [])].filter(Boolean);
+    if (!files.length) return;
+    const task = this.state.referenceLoadPromise.then(async () => {
+      for (const file of files) {
+        if (this.state.referenceDataUris.length >= 3) {
+          this.showToast('Maximum 3 reference images', 'error');
+          break;
+        }
+        if (!file.type.startsWith('image/')) {
+          this.showToast(`Skipped non-image file: ${file.name}`, 'error');
+          continue;
+        }
+        if (file.size > 25 * 1024 * 1024) {
+          this.showToast(`Image too large (max 25 MB): ${file.name}`, 'error');
+          continue;
+        }
+        try {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          this.state.referenceDataUris.push(dataUrl);
+        } catch {
+          this.showToast(`Could not read image: ${file.name}`, 'error');
+        }
+      }
+      this.renderReferencePreviews();
+    });
+    this.state.referenceLoadPromise = task;
+    await task;
+  },
+
+  renderReferencePreviews() {
+    const wrap = document.getElementById('reference-preview');
+    const container = document.getElementById('reference-thumbs');
+    const clearBtn = document.getElementById('clear-reference-images');
+    if (!wrap || !container) return;
+    container.innerHTML = '';
+    const refs = this.state.referenceDataUris || [];
+    wrap.classList.toggle('hidden', refs.length === 0);
+    clearBtn.classList.toggle('hidden', refs.length === 0);
+    refs.forEach((src, index) => {
+      const item = document.createElement('div');
+      item.className = 'relative w-20';
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = `Reference ${index + 1}`;
+      img.className = 'w-20 h-20 object-cover rounded-lg border border-border';
+      const label = document.createElement('div');
+      label.className = 'text-[10px] text-muted text-center mt-1 font-mono';
+      label.textContent = `<Picture ${index + 1}>`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/70 text-white text-xs flex items-center justify-center hover:bg-red-600 transition-colors';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `Remove reference ${index + 1}`);
+      remove.addEventListener('click', () => {
+        this.state.referenceDataUris.splice(index, 1);
+        this.renderReferencePreviews();
+      });
+      item.appendChild(img);
+      item.appendChild(label);
+      item.appendChild(remove);
+      container.appendChild(item);
+    });
+  },
+
+  clearReferenceImages() {
+    this.state.referenceDataUris = [];
+    const input = document.getElementById('reference-images');
+    if (input) input.value = '';
+    this.renderReferencePreviews();
+  },
+
   async generate() {
+    await this.state.referenceLoadPromise;
     const input = this.buildInput();
+    if (input.model === 'ideogram' && !input.references) {
+      this.showToast('Attach at least one reference image for Ideogram editing', 'error');
+      return;
+    }
     if (!input.prompt) {
       this.showToast('Please enter a prompt', 'error');
       document.getElementById('prompt').focus();
-      return;
-    }
-    if (this.state.mode === 'i2i' && !input.image) {
-      this.showToast('Please upload a reference image for Image to Image', 'error');
       return;
     }
     this.state.isGenerating = true;
@@ -550,9 +568,9 @@ const App = {
     meta.innerHTML = '';
     if (data.model) {
       const modelBadge = document.createElement('div');
-      const isKlein = data.model.includes('klein');
-      modelBadge.className = `px-2 py-1 rounded-lg text-xs font-medium ${isKlein ? 'bg-primary text-[#ECEAE4]' : 'bg-surface2 border border-border'}`;
-      modelBadge.textContent = isKlein ? 'FLUX.2 Klein 9B' : 'Z-Image Turbo';
+      modelBadge.className = 'px-2 py-1 rounded-lg text-xs font-medium bg-surface2 border border-border';
+      modelBadge.textContent = data.model === 'z_image_turbo' ? 'Z-Image Turbo'
+        : data.model === 'ideogram_4_6_q4' ? 'Ideogram 4.6 (4-step)' : 'MOSS SFT (4-step)';
       meta.appendChild(modelBadge);
     }
     const seedBadge = document.createElement('div');

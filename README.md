@@ -1,333 +1,286 @@
 # White Crane Generation (macOS / Apple Silicon)
 
-A FAL.ai-style async inference server with two engines:
+A FAL.ai-style async inference server for **text-to-image** and **image editing**:
 
-- **Text-to-image** — **Tongyi-MAI Z-Image-Turbo**, a fast distilled text-to-image diffusion model. Lavender dark-mode web UI, queue API.
-- **Image-to-image** — **Black Forest Labs FLUX.2 Klein 9B**, a distilled 9B rectified-flow transformer for image edits. Auto-downloaded to the HF cache (gated — `HF_TOKEN` required).
+- **Default T2I:** MOSS-Image-SFT (MLX 8-bit) + lvladikov 4-step Distill LoRA
+- **Optional T2I:** Z-Image Turbo (on-demand worker, internal use)
+- **Default i2i:** Ideogram 4.6 MLX Q4 at 4 steps via a local DiffusionBear backend
 
-Runs natively on macOS with Apple Silicon **MPS** acceleration (no Docker, no CUDA). Built for Apple M-series (M4, 32 GB RAM). ComfyUI-like **swap** keeps only one engine resident at a time (fits 32GB).
+The same HTTP API, queue, web UI, and result URLs are used for all backends.
+Runs natively on Apple Silicon. Tested target: M4, 32 GB RAM.
+
+> The previous MiniMax H3 backend and the Qwen-Image-2.1 test stack were removed.
 
 ---
 
-## Features
+## What changed from the H3 layout
 
-- **Async queue API** — submit a job, poll for status, fetch the result (mirrors FAL.ai's pattern)
-- **Two engines** — `z_image_turbo` for text-to-image, `flux2_klein` via FLUX.2 Klein 9B for image-to-image (edit a reference image with a prompt). ComfyUI-like swap keeps only one resident on MPS (fits 32GB)
-- **Web UI** — mode switch (Text to Image / Image to Image with FLUX.2 Klein 9B badge), prompt controls, size presets (T2I), reference-image upload (I2I), seed, history strip, live health status, dark/light toggle (lavender)
-- **MPS acceleration** — runs on Apple Silicon via PyTorch's Metal Performance Shaders backend
-- **Local weights for Z-Image** — loads `.safetensors` directly from disk; only tiny config/tokenizer files are fetched from HuggingFace
-- **No Docker** — plain Python process; simple `python run.py` to start, `Ctrl+C` to stop
+- **Default model:** `moss_sft_4step` instead of `minimax_h3_image_int8`.
+- **Optional model:** `z_image_turbo` via the `model=zimage` field.
+- **Prompt expansion:** conditional and ephemeral. Detailed prompts are used
+  raw. Short prompts (< 25 words) are expanded once by Qwen3.5-9B loaded
+  ephemerally via MLX-LM, then the process exits. No resident vLLM is kept.
+  `timings.prompt_expanded` reports whether expansion ran.
+- **Discord:** image-only. `/generate` works with MOSS only (Z-Image is
+  internal via API/UI); `/edit` edits an attached image with Ideogram at
+  4 steps. Normal chat is ignored. The former `/doc` command was removed.
+- **Editing:** set `model=ideogram` and attach 1–3 reference images. Missing
+  `<Picture N>` tokens are auto-prefixed with `Edit <Picture 1>. `.
+- **Steps:** MOSS uses a fixed 4-step schedule. `num_inference_steps` is
+  accepted for compatibility and only affects Z-Image.
+- **Maximum size:** native **1920×1088** (or 1088×1920). Custom sizes must be
+  multiples of 32, 256–1920 px, at most 1920×1088 pixels.
+
+Measured on the target M4:
+
+| Backend | 1024×1024 | 1920×1088 |
+|---|---:|---:|
+| MOSS SFT + 4-step LoRA | ~74–84 s | ~175 s |
+| Z-Image Turbo (5 steps) | ~110–130 s generation* | not benchmarked |
+| Ideogram 4.6 i2i (4 steps) | ~160 s (1 reference) | not benchmarked |
+
+\* First Z-Image job also pays one-off worker load/warmup (~90 s).
 
 ---
 
 ## Requirements
 
-### Hardware
-
-| Component | Tested |
-|-----------|--------|
-| Mac | Apple Silicon (M-series) — tested on M4 |
-| Unified memory | 32 GB (model fits comfortably; 24 GB should work) |
-| Disk (for models) | ~60 GB (20.7 GB Z-Image + ~40 GB Klein 9B cache) |
-
-### Software
-
-| Component | Version |
-|-----------|---------|
-| macOS | 14+ (any recent release) |
-| Python | 3.11+ (use a venv) |
-
-### Model files
-
-**Z-Image-Turbo (~20.7 GB, local):** single-file exports hosted in the [`Comfy-Org/z_image_turbo`](https://huggingface.co/Comfy-Org/z_image_turbo) repo. Downloaded into your `models/` directory (default: `../models` relative to this repo, i.e. a sibling `models/` folder) with the expected layout:
-
-```
-models/
-├── diffusion_models/
-│   └── z_image_turbo_bf16.safetensors      (12.3 GB)
-├── text_encoders/
-│   └── qwen_3_4b.safetensors               (8.0 GB)
-└── vae/
-    └── ae.safetensors                      (335 MB)
-```
-
-| File | Size | Source |
-|------|------|--------|
-| `z_image_turbo_bf16.safetensors` | 12.3 GB | `Comfy-Org/z_image_turbo` → `split_files/diffusion_models/z_image_turbo_bf16.safetensors` (transformer) |
-| `qwen_3_4b.safetensors` | 8.0 GB | `Comfy-Org/z_image_turbo` → `split_files/text_encoders/qwen_3_4b.safetensors` (Qwen3-4B text encoder) |
-| `ae.safetensors` | 335 MB | `Comfy-Org/z_image_turbo` → `split_files/vae/ae.safetensors` (Flux-style VAE, 16 latent channels) |
-
-**FLUX.2 Klein 9B (~40 GB, auto-downloaded, gated):** auto-downloaded on first start from the [gated HuggingFace repo](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B) into `~/.cache/huggingface` (resumable). Requires accepting the Flux license on HF and `HF_TOKEN` in `.env` (see below). Swap keeps only one engine on MPS (fits 32GB).
+| Component | Value |
+|-----------|-------|
+| Mac | Apple Silicon (M-series), macOS 14+ |
+| Memory | 32 GB recommended (MOSS peak ~7–9 GB per job) |
+| Disk | ~14 GB MOSS MLX weights + ~19 GB Z-Image weights if retained |
+| Python | 3.11+ |
 
 ---
 
-## Installation
+## Setup
 
-### 1. Clone or copy this repo
-
-```bash
-git clone https://github.com/ChairmanWCD/white-crane-generation.git
-cd white-crane-generation
-```
-
-### 2. Set up a Python environment
-
-Your system `python3` (macOS ships 3.9) is too old for modern torch/diffusers. Use Python 3.11+. If you have it via uv (or Homebrew), point the venv at it explicitly. Run each command on its **own line** — pasting them together can merge `activate` and `pip` into one broken command.
+### 1. Install the MOSS runtime
 
 ```bash
-# 1. Create the venv with Python 3.11 (adjust path if yours differs)
-/Users/agent/.local/bin/python3.11 -m venv .venv
-
-# 2. Activate the venv
-source .venv/bin/activate
-
-# 3. Install dependencies
-pip install -r requirements_zimage.txt
+cd ~/Documents/Sandbox/White_Crane_Generation
+/Users/agent/.local/bin/python3.11 -m venv .venv-moss
+./.venv-moss/bin/python -m pip install --upgrade pip
+./.venv-moss/bin/python -m pip install moss-image-mlx mlx-lm
 ```
 
-> `python` / `pip` are only available *after* activation (macOS has no bare `python` command). Installing PyTorch from PyPI pulls the Apple Silicon build, which provides MPS support out of the box.
-
-### 3. Download model files
-
-Run the download helper (resumable, ~20.7 GB total):
+### 2. Fetch the MOSS LoRA
 
 ```bash
-python download_models.py
+mkdir -p models-moss/lora
+./.venv-moss/bin/hf download lvladikov/MOSS-SFT-Distill-4step-LoRA \
+  moss_sft_4step_rank_64_lora.safetensors \
+  --local-dir models-moss/lora
 ```
 
-This creates the `models/` folder (a sibling of this repo) with the layout shown above — exactly what `app.py` expects. To keep weights elsewhere, set `LOCAL_MODELS_DIR` before running.
+The MOSS MLX 8-bit tier (`VisualInference/MOSS-Image-SFT-MLX-8bit`, ~14 GB)
+downloads automatically into the Hugging Face cache on first use. The layout
+expected under `models-moss/lora/` is:
 
-### 4. Start the server
+```
+moss_sft_4step_rank_64_lora.safetensors
+```
+
+Z-Image weights, if used, remain the local safetensors layout under the
+sibling `../models/` directory (see `legacy/pre-h3-20261207/` for the original
+server code).
+
+### 3. Start the server
+
+The server runs in `.venv`. The launchd job `com.whitecrane.generation`
+starts it automatically; to manage it manually:
 
 ```bash
-python run.py
+launchctl bootout gui/$(id -u)/com.whitecrane.generation
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.whitecrane.generation.plist
 ```
 
-- **First run:** downloads small config/tokenizer files from HuggingFace, then loads the local weights (~2 minutes)
-- **Warmup:** a short 2-step inference runs on startup so the first real request is fast
-- **Device:** defaults to `mps`; falls back to `cpu` if MPS is unavailable
+Or in a terminal:
 
-When ready, you'll see:
-
-```
-=== Server ready! ===
-  API:     http://localhost:8100
-  Health:  http://localhost:8100/health
+```bash
+.venv/bin/python run.py
 ```
 
-### 5. Open the UI
+Verify health:
 
-- On this machine: `http://localhost:8100`
-- From the LAN: `http://<host-ip>:8100`
-- API docs (Swagger): `http://<host-ip>:8100/docs`
-
-#### Accessing from other computers on your network
-
-The server binds to `0.0.0.0` (all interfaces) and listens on port `8100`, so any
-computer on the same LAN can use the UI by browsing to:
-
-```
-http://192.168.1.202:8100
+```bash
+curl -s localhost:8100/health
+# {"status":"ok","models":{"moss_sft_4step":true,"z_image_turbo":false}}
 ```
 
-(Replace the IP with this Mac's address — find it with `ipconfig getifaddr en0`.)
+UI: `http://localhost:8100` (or `http://<host-ip>:8100` on the LAN).
+Swagger docs: `/docs`.
 
-- Result image URLs in API responses (`/generate`, `/submit`+`/result`) point at the
-  Mac's auto-detected LAN IP. Override with `HOST_IP` or `BASE_URL` env vars if
-  needed, or pass `"sync_mode": true` in the request body to get inline base64 data
-  instead of URLs.
-- If another machine can't connect, the usual culprit is Wi-Fi **client isolation**
-  on the access point (blocks peer-to-peer LAN traffic) — check the router settings
-  or use a wired connection.
-- macOS firewall is disabled by default on this setup, so no extra permission is
-  required. If you enable the firewall later, allow `python`/`python3.11` inbound
-  connections on port 8100.
+### 4. Stop the server
 
-### 6. Stop the server
-
-`Ctrl+C` in the terminal (or `kill $(lsof -ti :8100)` if it was backgrounded).
+`Ctrl+C`, or `launchctl bootout gui/$(id -u)/com.whitecrane.generation`.
 
 ---
 
 ## Configuration
 
-All settings are env-var overridable. For Klein, put `HF_TOKEN` in a local `.env` (gitignored) and `set -a; source .env; set +a` before `run.py`.
+All settings are env-var overridable.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `8100` | Server port |
-| `DEVICE` | `mps` | Torch device (`mps` or `cpu`) |
-| `TORCH_DTYPE` | `bfloat16` | Model dtype. `bfloat16` (native weights, stable on MPS with torch ≥2.13); `float16` is numerically unstable on MPS at high resolutions |
-| `ZIMAGE_LOAD_MODE` | `local` | `local` = load from `.safetensors` files; `hf` = download full model from HuggingFace |
-| `LOCAL_MODELS_DIR` | `../models` | Path to the `models/` folder |
-| `HF_TOKEN` | _(empty)_ | HuggingFace token — **required for FLUX.2 Klein 9B** (gated). Also read as `HUGGING_FACE_HUB_TOKEN` |
-| `KLEIN_MODEL_ID` | `black-forest-labs/FLUX.2-klein-9B` | HF repo for I2I engine |
-| `MAX_QUEUE_SIZE` | `100` | Maximum queued jobs before rejecting with 429 |
-| `MAX_RETRIES` | `2` | Retries per job on transient failure |
-| `JOB_TTL_SECONDS` | `3600` | How long completed/failed jobs stay queryable |
-| `BASE_URL` | `http://localhost:{PORT}` | Base URL for result image URLs |
-| `PUBLIC_PORT` | `{PORT}` | Port used in result URLs |
-| `HOST_IP` | _(empty)_ | Host IP used in result URLs when serving to the LAN |
+| `IMAGE_TIMEOUT_SECONDS` | `900` | Per-image timeout; whole process group is terminated |
+| `IMAGE_MAX_DIM` | `1920` | Maximum width/height |
+| `IMAGE_MAX_PIXELS` | `2088960` | Maximum area (1920×1088) |
+| `IMAGE_STALE_TMP_SECONDS` | `1800` | Age threshold for cleaning leaked stage temp dirs |
+| `MOSS_PYTHON` | `./.venv-moss/bin/python` | MOSS/expander worker interpreter |
+| `MOSS_MODEL_TIER` | `8bit` | MLX tier (`8bit` or `compact`) |
+| `MOSS_LORA_PATH` | `./models-moss/lora/...safetensors` | 4-step LoRA path |
+| `ZIMAGE_PYTHON` | `./.venv/bin/python` | Z-Image worker interpreter |
+| `ZIMAGE_IDLE_SECONDS` | `300` | Idle time before the Z worker is stopped |
+| `ZIMAGE_STARTUP_TIMEOUT` | `300` | Z worker load timeout |
+| `EXPANDER_ENABLED` | `1` | Enable ephemeral expansion for short MOSS prompts |
+| `EXPANDER_MODEL` | `mlx-community/Qwen3.5-9B-MLX-8bit` | Expansion model (HF cache) |
+| `EXPANDER_MAX_TOKENS` | `700` | Max expansion tokens |
+| `EXPANDER_TIMEOUT` | `180` | Expansion subprocess timeout |
+| `EXPANDER_MAX_WORDS` | `25` | Prompts shorter than this many words are expanded |
+| `IDEOGRAM_BASE_URL` | `http://127.0.0.1:8001` | DiffusionBear backend URL |
+| `IDEOGRAM_BACKEND_DIR` | `../ideogram-test/DiffusionBear/backend` | DiffusionBear checkout |
+| `IDEOGRAM_PYTHON` | `../ideogram-test/DiffusionBear/venv/bin/python` | Backend interpreter |
+| `IDEOGRAM_STEPS` | `4` | Fixed Ideogram i2i step count |
+| `IDEOGRAM_MAX_REFERENCES` | `3` | Maximum reference images |
+| `IDEOGRAM_IDLE_SECONDS` | `300` | Idle time before the owned backend is stopped |
+| `MAX_QUEUE_SIZE` | `100` | Queued-job limit before HTTP 429 |
+| `MAX_RETRIES` | `2` | Retries per job |
+| `JOB_TTL_SECONDS` | `3600` | Result retention |
+| `BASE_URL` / `HOST_IP` / `PUBLIC_PORT` | auto | Result URL construction |
 
-Example:
-
-```bash
-PORT=9000 python run.py
-```
+Legacy Z-Image settings (`DEVICE`, `TORCH_DTYPE`, `ZIMAGE_LOAD_MODE`,
+`LOCAL_MODELS_DIR`) remain in `config.py` for the Z-Image worker.
 
 ---
 
 ## API Reference
 
-Base URL: `http://<host>:8100`
+Base URL: `http://<host>:8100`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/` | Web UI (lavender dark-theme; T2I = Z-Image Turbo, I2I = FLUX.2 Klein 9B badge) |
-| `GET` | `/health` | Server health (`{"status":"ok","models":{"z_image_turbo":bool,"flux2_klein":bool}}` / `503` with error) |
-| `POST` | `/generate` | Sync single-call generation — returns result inline (like FAL's `fal.run`) |
-| `POST` | `/submit` | Submit a generation job → returns `request_id` + status/result URLs |
-| `GET` | `/status/{request_id}` | Poll job status (`IN_QUEUE` / `IN_PROGRESS` / `COMPLETED` / `FAILED`) |
-| `GET` | `/result/{request_id}` | Fetch result (images, seed, timings) when `COMPLETED` |
+| `GET` | `/` | Web UI |
+| `GET` | `/health` | Health and backend flags |
+| `POST` | `/generate` | Synchronous generation (single connection) |
+| `POST` | `/submit` | Queue a job → `request_id` + status/result URLs |
+| `GET` | `/status/{request_id}` | Poll status |
+| `GET` | `/result/{request_id}` | Fetch result when `COMPLETED` |
 | `POST` | `/cancel/{request_id}` | Cancel a queued job |
-| `GET` | `/api/history` | List recent output images (sorted by time, max 20) |
-| `GET` | `/docs` | Interactive Swagger UI |
+| `GET` | `/api/history` | Recent output images (max 20) |
 | `GET` | `/output/{filename}` | Static image file |
-
-### `POST /generate` — synchronous single-call
-
-Generates images and returns the complete result in one connection. Same schema as `POST /submit` (see table above for parameters). Default `sync_mode=false` returns **file URLs** in the response body (same shape as `GET /result/{id}`).
-
-```bash
-curl -X POST http://<host>:8100/generate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "prompt": "a cute red panda reading a book in a library",
-    "num_inference_steps": 4,
-    "num_images": 2,
-    "output_format": "png"
-  }'
-```
-
-Response fields (identical to `GET /result/{id}` payload):
-
-- `images`: array of `{url, width, height, content_type}`
-- `seed`: integer seed used
-- `prompt`: prompt string used
-- `model`: `z_image_turbo` or `flux2_klein_4b`
-- `timings`: `{generation_seconds, num_images, num_inference_steps}`
-
-Images are saved to `output/` on the server and the response contains file URLs. Use `sync_mode=true` in the request body to get base64 data URIs inline instead of URLs.
+| `GET` | `/docs` | Swagger UI |
 
 ### Submit parameters
 
 ```json
 {
   "prompt": "a red panda reading a book, watercolor",
+  "model": "moss",
   "image_size": "square_hd",
-  "num_inference_steps": 9,
-  "guidance_scale": 0.0,
-  "negative_prompt": "",
-  "seed": 42,
   "num_images": 1,
+  "seed": 42,
   "output_format": "png"
 }
 ```
 
-| Field | Type | Default | Range |
+| Field | Type | Default | Notes |
 |-------|------|---------|-------|
-| `prompt` | string | _(required)_ | — |
-| `image` | string (data URI) \| null | `null` | Base64 `data:image/...;base64,...` — when set uses FLUX.2 Klein 9B I2I |
-| `image_size` | preset or `{width, height}` | `square_hd` | Ignored for Klein (output matches reference, snapped 32px) |
-| `num_inference_steps` | int \| null | `null` → T2I 9, Klein 4 | 1–10 |
-| `guidance_scale` | float | `0.0` | 0–20 (T2I); Klein is distilled and uses fixed 1.0 |
-| `negative_prompt` | string | `""` | ignored when `guidance_scale=0` |
-| `seed` | int\|null | `null` (random) | — |
-| `num_images` | int | `1` | 1–4 |
+| `prompt` | string | required | Detailed prompts work best; short MOSS prompts are auto-expanded |
+| `model` | `moss` \| `zimage` \| `ideogram` | `moss` | Backend (`ideogram` = i2i, requires references) |
+| `image_size` | preset or `{width,height}` | `square_hd` | Presets: `square_hd`, `square`, `portrait_4_3`, `portrait_16_9`, `landscape_4_3`, `landscape_16_9`, `landscape_1080p` (1920×1088), `portrait_1080p` (1088×1920) |
+| `num_inference_steps` | int \| null | `null` | Z-Image only (default 9); ignored by MOSS (fixed 4) |
+| `guidance_scale` | float | `0.0` | Accepted, ignored by both backends |
+| `negative_prompt` | string | `""` | Accepted, ignored |
+| `seed` | int\|null | random | Nonnegative integer |
+| `references` | string[] | `[]` | Ideogram only: 1–3 data URIs or http(s) URLs, ordered as `<Picture 1>`… |
+| `num_images` | int | `1` | 1–4; generated sequentially |
 | `output_format` | string | `png` | `png` or `jpeg` |
-| `sync_mode` | bool | `false` | `true` returns base64 data URIs instead of file URLs |
+| `sync_mode` | bool | `false` | `true` returns base64 data URIs |
 
-### Example: full async flow
+The web UI exposes three sizes — **Square** (1024², default), **Portrait**
+(1088×1920) and **Landscape** (1920×1088) — plus a model choice
+(MOSS/Z-Image/Ideogram) and a reference upload shown for Ideogram.
+Discord `/generate` is MOSS-only; Discord `/edit` always uses Ideogram.
+
+Result payload: `images` (`url`/`base64_data`, `width`, `height`,
+`content_type`), `seed`, `prompt`, `model` (`moss_sft_4step`,
+`z_image_turbo`, or `ideogram_4_6_q4`), and `timings`
+(`generation_seconds`, `num_images`, `num_inference_steps`,
+`prompt_expanded`, `reference_count`, `ideogram_steps` when applicable).
+
+Example async flow:
 
 ```bash
-# 1. Submit
 RID=$(curl -s -X POST localhost:8100/submit \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"a serene mountain lake at dawn","num_inference_steps":4}' \
+  -d '{"prompt":"a serene mountain lake at dawn","image_size":"landscape_1080p"}' \
   | python3 -c "import json,sys;print(json.load(sys.stdin)['request_id'])")
-
-# 2. Poll until COMPLETED
 curl -s localhost:8100/status/$RID
-
-# 3. Fetch result
 curl -s localhost:8100/result/$RID | python3 -m json.tool
 ```
 
 ---
 
-## Web UI
+## Notes on memory and the expander
 
-The UI (`http://<host>:8100`) provides:
+- Jobs run **one at a time** in subprocesses/workers, so peak memory is the
+  largest single backend, not the sum of backends.
+- MOSS jobs use staged MLX loading (~7–9 GB peak). The ephemeral expander
+  loads Qwen3.5-9B only for short prompts and exits before generation starts.
+- The Z-Image worker loads once and stays resident until `ZIMAGE_IDLE_SECONDS`
+  of inactivity or server shutdown.
+- No resident LLM server is required. The former vLLM launchd job
+  (`ai.vllm.qwen35`) is stopped and disabled; Discord normal chat is therefore
+  unavailable by design (image-only mode).
+- Process-group termination on timeout prevents leaked MLX stage children.
+  Stale stage temp dirs are cleaned at startup and job start.
 
-- **Mode switch**: Text to Image (Z-Image Turbo) / Image to Image (FLUX.2 Klein 9B badge, HF page link)
-- **Prompt** textarea with example chips and `Cmd/Ctrl+Enter` shortcut
-- **Reference image upload** (I2I): dropzone, preview, remove
-- **Advanced settings** (collapsible): negative prompt, guidance scale (T2I), seed + randomize
-- **Size presets** (T2I): 6 aspect-ratio buttons; I2I output matches reference dims
-- **Inference steps** slider (1–10; default 9 T2I, 4 Klein) and **Strength** (now fixed for Klein)
-- **Image count** (1–4) and **format** (PNG/JPEG)
-- **Generate** button with live elapsed timer and skeleton loading state
-- **Result badges**: `Z-Image Turbo` or `FLUX.2 Klein 9B`
-- **History strip**: recent thumbnails from `/api/history`, click to open full-size
-- **Theme toggle**: dark (default, lavender) / light, persisted in `localStorage`
+### Restoring the previous layout
 
----
+The H3 layout is preserved in git history. The pre-H3 Z-Image server files
+are in `legacy/pre-h3-20261207/`. To restore local chat, re-enable vLLM:
 
-## Notes on MPS + Memory (32 GB)
-
-- Model weights load in **bfloat16** (~19.8 GB) — the model's native dtype, and the numerically stable choice on MPS with torch ≥2.13.
-- `float16` on MPS is **unstable at ≥1024×1024**: the transformer diverges to NaN and produces black images. If you override `TORCH_DTYPE=float16`, keep sizes small.
-- On a 32 GB M4, the model plus activations fit comfortably; keep `num_images` small (1–2) for large custom sizes to stay well under memory pressure.
-- If unimplemented-op errors appear, set `PYTORCH_ENABLE_MPS_FALLBACK=1` (falls back to CPU for those ops).
-- MPS generation is slower than a discrete NVIDIA GPU; expect roughly 2–3× longer generation times.
+```bash
+launchctl enable gui/$(id -u)/ai.vllm.qwen35
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.vllm.qwen35.plist
+```
 
 ---
 
 ## Repo Layout
 
 ```
-zimage_inference/
-├── app.py                  # ZStudio facade: ZImageApp (T2I) + Flux2KleinApp (I2I 9B), Comfy-style swap
-├── config.py               # Env-overridable configuration (MPS device, dtype, Klein 9B)
-├── server.py               # FastAPI app: queue, /health models, UI serving, /api/history
-├── download_models.py      # Downloads Z-Image-Turbo weights into models/ (resumable)
-├── requirements_zimage.txt # Python dependencies (PyTorch macOS build, diffusers, FastAPI)
-├── run.py                  # Entry point: starts the FastAPI server
-├── .gitignore              # Git exclusions (output/, hf-cache/, .env, __pycache__, .venv)
-└── static/
-    └── index.html          # Single-page web UI — lavender, mode switch, Klein 9B badge
+White_Crane_Generation/
+├── app.py               # Input/Output models, presets, response builder
+├── config.py            # Env-overridable configuration
+├── moss_backend.py      # MossStudio: subprocess dispatch to moss_worker.py
+├── ideogram_backend.py  # IdeogramStudio: DiffusionBear API client (i2i)
+├── moss_worker.py       # MOSS pipeline runner (run in .venv-moss)
+├── zimage_backend.py    # ZStudio: on-demand persistent worker manager
+├── zimage_worker.py     # Long-lived Z-Image worker (run in .venv)
+├── expander.py          # Conditional ephemeral prompt expansion
+├── expander_worker.py   # MLX-LM expansion worker (run in .venv-moss)
+├── _proc.py             # Process-group termination + stale temp cleanup
+├── server.py            # FastAPI app: queue, /health, UI, /api/history
+├── run.py               # Entry point
+├── models-moss/         # MOSS LoRA (gitignored)
+├── .venv-moss/          # MOSS + MLX-LM runtime (gitignored)
+├── .venv/               # HTTP server + Z-Image runtime (gitignored)
+├── legacy/              # Backups of the pre-H3 server files
+├── docs/workflows/      # Reference ComfyUI workflow + notes
+└── static/index.html    # Web UI
 ```
-
----
-
-## Troubleshooting
-
-**Server startup fails with VAE shape mismatch** (`encoder.conv_out.weight expected [8,...] but got [32,...]`):
-The VAE config wasn't found. Ensure `config=MODEL_ID, subfolder="vae"` is passed to `AutoencoderKL.from_single_file` in `app.py` (this loads the Flux-style 16-latent-channel VAE config instead of the SD1.5 default).
-
-**Health returns `503` with a model error:**
-Check the terminal log for the full traceback. Common causes: missing model files, wrong `LOCAL_MODELS_DIR` path, or out of memory.
-
-**MPS op errors during inference:**
-Export `PYTORCH_ENABLE_MPS_FALLBACK=1` to fall back to CPU for unimplemented Metal ops (slower but functional).
-
-**Cannot reach the UI from another machine:**
-- Verify the host port (8100) is open in macOS firewall: System Settings → Network → Firewall, or `sudo pfctl -s nat`
-- `172.16.x.x` / `10.x.x.x` are private IPs — not reachable from the public internet
-- For external access, use a VPN, port forwarding, or a reverse proxy tunnel
 
 ---
 
 ## License
 
-This repo is a server wrapper. The Z-Image-Turbo model is © Tongyi-MAI / Alibaba — refer to the [model card](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) for model licensing terms.
+- MOSS-Image and the lvladikov LoRA: Apache-2.0.
+- Z-Image Turbo: Apache-2.0 (Tongyi-MAI).
+- Qwen3.5 weights used by the ephemeral expander: Apache-2.0.
+
+See `docs/workflows/README.md` for the community ComfyUI workflow that
+inspired the prompt-expander work.

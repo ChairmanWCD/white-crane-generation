@@ -12,13 +12,44 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, FileResponse
 
 import config
-from app import Input, Output, ZStudio
+from app import Input
+from ideogram_backend import IdeogramStudio
+from moss_backend import MossStudio
+from zimage_backend import ZStudio
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
 )
 logger = logging.getLogger("zimage.server")
+
+
+class BackendRouter:
+    """Dispatch text-to-image jobs to MOSS (default) or Z-Image."""
+
+    def __init__(self):
+        self.moss = MossStudio()
+        self.zimage = ZStudio()
+        self.ideogram = IdeogramStudio()
+
+    def setup(self):
+        self.moss.setup()
+        self.zimage.setup()
+        self.ideogram.setup()
+
+    def generate(self, input: Input):
+        if input.model == "ideogram":
+            return self.ideogram.generate(input)
+        if input.model == "zimage":
+            return self.zimage.generate(input)
+        return self.moss.generate(input)
+
+    def generate_sync(self, input: Input):
+        return self.generate(input)
+
+    def close(self):
+        self.zimage.close()
+        self.ideogram.close()
 
 
 class JobStatus(str, Enum):
@@ -65,7 +96,7 @@ class Job:
 
 jobs: Dict[str, Job] = {}
 job_queue: asyncio.Queue = None
-studio: ZStudio = None
+studio: BackendRouter = None
 startup_error: Optional[str] = None
 startup_complete: bool = False
 _cleanup_counter = 0
@@ -152,14 +183,14 @@ async def lifespan(app: FastAPI):
     global job_queue, studio, startup_complete, startup_error
     job_queue = asyncio.Queue(maxsize=config.MAX_QUEUE_SIZE)
 
-    logger.info("Starting White Crane Generation server (load_mode=%s, klein=%s)", config.LOAD_MODE, config.KLEIN_MODEL_ID)
+    logger.info("Starting White Crane Generation server (moss-sft + ideogram i2i)")
 
     loop = asyncio.get_event_loop()
     try:
-        studio = ZStudio()
+        studio = BackendRouter()
         await loop.run_in_executor(None, studio.setup)
         startup_complete = True
-        logger.info("Server ready (studio ready, klein=%s)", studio.klein_available)
+        logger.info("Server ready (moss-sft + ideogram)")
     except Exception as e:
         startup_error = str(e)
         logger.error("Startup failed: %s", e, exc_info=True)
@@ -173,21 +204,33 @@ async def lifespan(app: FastAPI):
         await worker
     except asyncio.CancelledError:
         pass
+    if studio is not None:
+        await loop.run_in_executor(None, studio.close)
 
 
 def _validate_input(inp: Input):
-    if inp.image is not None:
-        s = str(inp.image)
-        if not s.startswith("data:image/") or ";base64" not in s or "," not in s:
-            raise HTTPException(status_code=400, detail="image must be a base64 data URI (data:image/...;base64,...)")
-        if studio is not None and not studio.klein_available:
-            raise HTTPException(status_code=503, detail="FLUX.2 Klein 4B not loaded — ensure HF_TOKEN is set, you accepted the license at https://huggingface.co/black-forest-labs/FLUX.2-klein-4B, and restart the server")
+    if inp.model == "ideogram":
+        if not inp.references:
+            raise HTTPException(
+                status_code=422,
+                detail="Ideogram editing requires at least one reference image",
+            )
+        if len(inp.references) > config.IDEOGRAM_MAX_REFERENCES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Ideogram accepts at most {config.IDEOGRAM_MAX_REFERENCES} reference images",
+            )
+    elif inp.references:
+        raise HTTPException(
+            status_code=422,
+            detail="Reference images are only supported with model=ideogram",
+        )
 
 
 app = FastAPI(
     title="White Crane Generation Inference Server",
-    description="FAL.ai-style async queue API — Z-Image Turbo (text-to-image) + FLUX.2 Klein 9B (image-to-image), Comfy-style swap on MPS",
-    version="1.2.0",
+    description="FAL.ai-style async queue API — MOSS-Image-SFT (MLX) T2I + Ideogram 4.6 i2i",
+    version="5.0.0",
     lifespan=lifespan,
 )
 
@@ -209,12 +252,20 @@ async def health():
             content={
                 "status": "starting",
                 "message": "Model loading...",
-                "models": {"z_image_turbo": False, "flux2_klein": False},
+                "models": {
+                    "moss_sft_4step": False,
+                    "z_image_turbo": False,
+                    "ideogram_4_6_q4": False,
+                },
             },
         )
     return {
         "status": "ok",
-        "models": {"z_image_turbo": True, "flux2_klein": bool(studio and studio.klein_available)},
+        "models": {
+            "moss_sft_4step": True,
+            "z_image_turbo": False,
+            "ideogram_4_6_q4": True,
+        },
     }
 
 
