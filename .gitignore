@@ -20,6 +20,7 @@ models-moss/
 *.part
 *.png
 !static/**/*.png
+!docs/samples/**/*.png
 
 # Secrets & env
 .env
